@@ -1,18 +1,23 @@
 /**
- * LLM service. Exports: generatePlan(input), generateReport(input).
- * Provider selected via LLM_PROVIDER env var. Default: groq.
+ * LLM service. Exports: generatePlan(input), generateMobilitySession(input), generateReport(input).
  *
- * Chosen default: Groq (llama-3.3-70b-versatile)
- *  - Free tier: 14,400 req/day, plenty of headroom for a single-user workout app
- *  - Native JSON mode via response_format
- *  - Very fast inference (sub-second), good for UX
+ * Provider: Claude, via the Claude Code CLI (`claude -p`) authenticated with a
+ * Claude Pro/Max SUBSCRIPTION — no Anthropic API key, no per-token billing.
+ * Usage counts against the subscription's normal usage limits.
  *
- * Alternatives:
- *  - gemini: Gemini 1.5 Flash, also has JSON mode (responseMimeType)
- *  - openrouter: free models vary; uses OpenAI-compatible interface
+ * Auth: run `claude setup-token` once on any machine where you're logged in to
+ * your subscription, and put the printed token in .env as CLAUDE_CODE_OAUTH_TOKEN.
+ * (For local dev outside Docker, an existing `claude` login also works.)
+ *
+ * Env:
+ *  - CLAUDE_CODE_OAUTH_TOKEN  long-lived subscription token (from `claude setup-token`)
+ *  - CLAUDE_MODEL             model alias or id, default "sonnet"
+ *  - CLAUDE_BIN               path to the claude binary, default "claude"
+ *  - CLAUDE_TIMEOUT_MS        per-call timeout, default 240000
  */
 
-const PROVIDER = (process.env.LLM_PROVIDER || "groq").toLowerCase();
+import { spawn } from "node:child_process";
+import os from "node:os";
 
 // ─── Plan system prompt ────────────────────────────────────────────────────────
 
@@ -109,96 +114,68 @@ Analysis rules:
 
 // ─── Provider calls ────────────────────────────────────────────────────────────
 
-async function callGroq(systemPrompt, userContent) {
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: "compound",
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userContent },
-      ],
-      response_format: { type: "json_object" },
-      temperature: 0.7,
-      max_tokens: 4096,
-    }),
-  });
-  if (!res.ok) {
-    const txt = await res.text();
-    throw new Error(`Groq API ${res.status}: ${txt}`);
-  }
-  const data = await res.json();
-  return data.choices[0].message.content;
-}
+const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";
+const CLAUDE_MODEL = process.env.CLAUDE_MODEL || "sonnet";
+const CLAUDE_TIMEOUT_MS = Number(process.env.CLAUDE_TIMEOUT_MS) || 240_000;
 
-async function callGemini(systemPrompt, userContent) {
-  const model = "gemini-flash-latest";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${process.env.GEMINI_API_KEY}`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: systemPrompt }] },
-      contents: [{ role: "user", parts: [{ text: userContent }] }],
-      generationConfig: {
-        responseMimeType: "application/json",
-        temperature: 0.7,
-        maxOutputTokens: 4096,
-      },
-    }),
-  });
-  if (!res.ok) {
-    const txt = await res.text();
-    throw new Error(`Gemini API ${res.status}: ${txt}`);
-  }
-  const data = await res.json();
-  return data.candidates[0].content.parts[0].text;
-}
+/**
+ * One-shot, tool-less call to Claude through the Claude Code CLI in print mode.
+ * The user content goes over stdin (plan payloads can be large); the system prompt
+ * fully replaces Claude Code's default one. Runs in the OS temp dir so no project
+ * CLAUDE.md / settings get pulled into the context.
+ */
+function callClaude(systemPrompt, userContent) {
+  const args = [
+    "-p",
+    "--output-format", "json",
+    "--model", CLAUDE_MODEL,
+    "--system-prompt", systemPrompt,
+    "--tools", "",
+    "--strict-mcp-config",
+    "--setting-sources", "",
+    "--no-session-persistence",
+  ];
+  return new Promise((resolve, reject) => {
+    const child = spawn(CLAUDE_BIN, args, {
+      cwd: os.tmpdir(),
+      env: process.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`Claude CLI timed out after ${CLAUDE_TIMEOUT_MS}ms`));
+    }, CLAUDE_TIMEOUT_MS);
 
-async function callOpenRouter(systemPrompt, userContent) {
-  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: process.env.OPENROUTER_MODEL || "nvidia/nemotron-3-super-120b-a12b:free",
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userContent },
-      ],
-      response_format: { type: "json_object" },
-      temperature: 0.7,
-    }),
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(new Error(`Could not start Claude CLI (${CLAUDE_BIN}): ${e.message}`));
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      let out;
+      try {
+        out = JSON.parse(stdout);
+      } catch {
+        return reject(
+          new Error(`Claude CLI exited ${code}: ${(stderr || stdout).trim().slice(0, 500)}`),
+        );
+      }
+      if (out.is_error || code !== 0) {
+        return reject(new Error(`Claude CLI error: ${String(out.result || stderr).slice(0, 500)}`));
+      }
+      resolve(String(out.result ?? ""));
+    });
+
+    child.stdin.end(userContent);
   });
-  if (!res.ok) {
-    const txt = await res.text();
-    throw new Error(`OpenRouter API ${res.status}: ${txt}`);
-  }
-  const data = await res.json();
-  return data.choices[0].message.content;
 }
 
 async function callProvider(systemPrompt, userContent) {
-  let raw;
-  switch (PROVIDER) {
-    case "groq":
-      raw = await callGroq(systemPrompt, userContent);
-      break;
-    case "gemini":
-      raw = await callGemini(systemPrompt, userContent);
-      break;
-    case "openrouter":
-      raw = await callOpenRouter(systemPrompt, userContent);
-      break;
-    default:
-      throw new Error(`Unknown LLM_PROVIDER: ${PROVIDER}`);
-  }
+  let raw = await callClaude(systemPrompt, userContent);
   // Strip accidental code fences
   raw = raw.trim();
   if (raw.startsWith("```")) {
@@ -207,6 +184,10 @@ async function callProvider(systemPrompt, userContent) {
       .replace(/```\s*$/, "")
       .trim();
   }
+  // Claude occasionally wraps the JSON in a sentence; keep only the outermost object.
+  const first = raw.indexOf("{");
+  const last = raw.lastIndexOf("}");
+  if (first > 0 || (last !== -1 && last < raw.length - 1)) raw = raw.slice(first, last + 1);
   try {
     return JSON.parse(raw);
   } catch (e) {

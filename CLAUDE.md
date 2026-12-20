@@ -16,8 +16,9 @@ scope, CORS reflects any origin by design.
 - **Backend** — Node 20 (ESM, `"type": "module"`) + Express, `better-sqlite3` (file
   SQLite, WAL mode, `foreign_keys = ON`). Entry: `backend/src/server.js`.
 - **Frontend** — React 18 + Vite + react-router-dom v6. Entry: `frontend/src/main.jsx`.
-- **LLM** — Groq (`llama-3.3-70b-versatile`) by default; Gemini and OpenRouter are
-  drop-in alternatives. All provider logic lives in `backend/src/services/llm.js`.
+- **LLM** — Claude via the Claude Code CLI (`claude -p`), authenticated with a Claude
+  subscription token (`CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`), not an API
+  key. All provider logic lives in `backend/src/services/llm.js`.
 - **Auth** — bcrypt hashes + JWT in an httpOnly cookie.
 - **Deploy** — `docker compose up -d --build`. Two containers: backend + nginx-served frontend.
 
@@ -44,7 +45,7 @@ data/                  SQLite db lives here (gitignored, mounted into container)
 ## Run / dev
 
 ```bash
-# Backend (needs .env with GROQ_API_KEY, JWT_SECRET, ADMIN_PASSWORD)
+# Backend (needs .env with JWT_SECRET, ADMIN_PASSWORD; plus `claude` CLI logged in or CLAUDE_CODE_OAUTH_TOKEN)
 cd backend && npm install && npm run dev      # node --watch src/server.js, :3001
 
 # Frontend

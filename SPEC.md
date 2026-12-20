@@ -169,9 +169,11 @@ Stored in `plans.plan_json`, produced by the LLM, validated in `llm.js` before p
 
 ## 7. LLM integration (`backend/src/services/llm.js`)
 
-- Provider chosen by `LLM_PROVIDER` (`groq` default, `gemini`, `openrouter`). One
-  `callProvider(systemPrompt, userJson)` abstraction; each provider is invoked in
-  JSON mode and the response is parsed + validated before use.
+- Provider: Claude, called through the Claude Code CLI in print mode (`claude -p
+  --output-format json`, tools disabled, custom system prompt), authenticated with a
+  Claude subscription token (`CLAUDE_CODE_OAUTH_TOKEN`) rather than an API key. One
+  `callProvider(systemPrompt, userJson)` abstraction; the response is parsed +
+  validated before use.
 - Three system prompts: `PLAN_SYSTEM_PROMPT`, `MOBILITY_SYSTEM_PROMPT`,
   `REPORT_SYSTEM_PROMPT`. Output is **strict JSON, no prose/markdown**.
 - The user message is the profile + context serialized to JSON (`buildPlanPrompt`).
@@ -208,9 +210,8 @@ Stored in `plans.plan_json`, produced by the LLM, validated in `llm.js` before p
 | Var | Purpose |
 |---|---|
 | `JWT_SECRET` | JWT signing secret. **Required** — `server.js` refuses to boot in production if unset or left at the insecure default (`dev-secret-change-me`); warns in dev. Use `openssl rand -hex 32`. |
-| `GROQ_API_KEY` | Groq key (default provider) |
-| `LLM_PROVIDER` | `groq` \| `gemini` \| `openrouter` |
-| `GEMINI_API_KEY` / `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` | alternate providers |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Claude subscription token from `claude setup-token` |
+| `CLAUDE_MODEL` | `sonnet` (default) \| `opus` \| `haiku` or a full model id |
 | `TZ` | controls cron firing **and** all "today" date math |
 | `DB_PATH` | SQLite file path (`/data/workout.db` in Docker) |
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | seeded admin account |

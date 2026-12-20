@@ -7,6 +7,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
+# Claude Code CLI — the backend shells out to `claude -p` and authenticates with a
+# Claude subscription token (CLAUDE_CODE_OAUTH_TOKEN), so no API key is needed.
+RUN npm install -g @anthropic-ai/claude-code \
+    && npm cache clean --force
+
 COPY package.json ./
 RUN npm install --omit=dev
 
